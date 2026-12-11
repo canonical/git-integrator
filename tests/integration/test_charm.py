@@ -188,3 +188,29 @@ def test_consistency_with_one_relation_removed(juju: jubilant.Juju):
     logger.info("Checking proper access to git connection information")
 
     _assert_all_requirers(juju)
+
+
+def test_proper_propagation_upon_secret_rotation(
+    juju: jubilant.Juju,
+    personal_access_token_secret: str,
+    ssh_private_key_secret: str,
+):
+    """Test proper propagation of rotated user secrets to requirers."""
+    logger.info("Rotating the personal access token and ssh private key secrets")
+
+    juju.update_secret(
+        personal_access_token_secret, {constants.PERSONAL_ACCESS_TOKEN: "token1-rotated"}
+    )
+    juju.update_secret(ssh_private_key_secret, {constants.SSH_PRIVATE_KEY: "key2-rotated"})
+
+    logger.info("Waiting for all charms to be active/idle (rotation propagation complete)")
+
+    juju.wait(jubilant.all_active)
+    juju.wait(jubilant.all_agents_idle)
+
+    logger.info("Checking proper propagation of rotated secrets")
+
+    expected = copy.deepcopy(EXPECTED_GIT_CONNECTION_INFORMATION)
+    expected["git-integrator1"]["credentials_personal_access_token"] = "token1-rotated"
+    expected["git-integrator2"]["ssh_private_key"] = "key2-rotated"
+    _assert_all_requirers(juju, expected=expected)

@@ -218,6 +218,65 @@ def test_ssh(context, state_with_ssh, ssh_data):
     assert relation_data["ssh-strict-host-key-checking"] == "false"
 
 
+def _relation_secret_content(state, field):
+    """Return the content of the relation secret referenced by `field` in the git databag."""
+    secret_id = state.get_relations(GIT_RELATION_ENDPOINT)[0].local_app_data[field]
+    return state.get_secret(id=secret_id).latest_content
+
+
+@pytest.mark.parametrize(
+    "state_fixture, secret_fixture, secret_key, relation_secret_field",
+    [
+        (
+            "state_with_ssh_passphrase_and_port",
+            "ssh_private_key_secret",
+            constants.SSH_PRIVATE_KEY,
+            "secret-ssh-private-key",
+        ),
+        (
+            "state_with_ssh_passphrase_and_port",
+            "ssh_passphrase_secret",
+            constants.SSH_PASSPHRASE,
+            "secret-ssh-passphrase",
+        ),
+        (
+            "state_with_credentials",
+            "personal_access_token_secret",
+            constants.PERSONAL_ACCESS_TOKEN,
+            "secret-credentials-personal-access-token",
+        ),
+    ],
+)
+def test_user_secret_rotation_is_propagated(
+    request, context, state_fixture, secret_fixture, secret_key, relation_secret_field
+):
+    """Test that a new revision of a user secret is republished on the git relation."""
+    state = request.getfixturevalue(state_fixture)
+    user_secret = request.getfixturevalue(secret_fixture)
+
+    state_out = context.run(context.on.config_changed(), state)
+    assert state_out.unit_status == ops.ActiveStatus()
+
+    rotated_secret = dataclasses.replace(
+        user_secret,
+        tracked_content=user_secret.latest_content,
+        latest_content={secret_key: "rotated-value"},
+    )
+    state_rotated = dataclasses.replace(
+        state_out,
+        secrets=[
+            rotated_secret if secret.id == user_secret.id else secret
+            for secret in state_out.secrets
+        ],
+    )
+
+    state_out = context.run(context.on.secret_changed(rotated_secret), state_rotated)
+
+    assert state_out.unit_status == ops.ActiveStatus()
+    assert "rotated-value" in _relation_secret_content(state_out, relation_secret_field).values()
+    assert state_out.get_secret(id=user_secret.id).tracked_content == {secret_key: "rotated-value"}
+
+
 @pytest.mark.parametrize("exception", [ops.SecretNotFoundError, ops.ModelError])
 def test_invalid_ssh_passphrase_secret(context, state_with_ssh_passphrase_and_port, exception):
     """Test error while accessing the ssh passphrase secret."""
